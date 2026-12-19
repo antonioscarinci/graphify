@@ -6401,6 +6401,11 @@ def dispatch_command(cmd: str) -> None:
 
         communities = _cluster(G, resolution=cli_resolution, exclude_hubs_percentile=cli_exclude_hubs,
                                 cache_dir=graphify_out)
+        # Keep community ids aligned with the graph.json being replaced, so
+        # labels and notes that cite "community N" stay valid (as cluster-only
+        # and watch already do, #822/#1027).
+        from graphify.cluster import stabilize_communities as _stabilize
+        communities = _stabilize(communities, existing_graph_path)
         stages.mark("cluster")
         cohesion = _score_all(G, communities)
         try:

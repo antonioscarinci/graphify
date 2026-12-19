@@ -799,3 +799,27 @@ def test_load_cached_partition_rejects_string_nodes():
         cache_path.write_text(json.dumps(valid))
         result = _load_cached_partition(cache_path, topo_hash)
         assert result == {0: ["a", "b", "c"]}
+
+def test_previous_communities_from_graph_json(tmp_path):
+    import json
+    from graphify.cluster import previous_communities_from_graph_json
+    p = tmp_path / "graph.json"
+    p.write_text(json.dumps({"nodes": [
+        {"id": "a", "community": 3}, {"id": "b", "community": "4"},
+        {"id": "c", "community": None}, {"id": "d"},
+    ]}), encoding="utf-8")
+    assert previous_communities_from_graph_json(p) == {"a": 3, "b": 4}
+    assert previous_communities_from_graph_json(tmp_path / "missing.json") == {}
+    (tmp_path / "bad.json").write_text("{not json", encoding="utf-8")
+    assert previous_communities_from_graph_json(tmp_path / "bad.json") == {}
+
+
+def test_stabilize_communities_keeps_previous_ids(tmp_path):
+    from graphify.cluster import stabilize_communities
+    previous = {"nodes": [
+        {"id": "a", "community": 7}, {"id": "b", "community": 7},
+        {"id": "c", "community": 2}, {"id": "d", "community": 2},
+    ]}
+    fresh = {0: ["c", "d", "e"], 1: ["a", "b"]}
+    assert stabilize_communities(fresh, previous) == {2: ["c", "d", "e"], 7: ["a", "b"]}
+    assert stabilize_communities(fresh, tmp_path / "none.json") == fresh

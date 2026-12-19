@@ -23,6 +23,7 @@
 from __future__ import annotations
 import json
 import math
+import functools
 import os
 import re
 import sys
@@ -974,8 +975,42 @@ def _norm_source_file(p: str | None, root: str | None = None) -> str | None:
             try:
                 p = Path(p).resolve().relative_to(Path(root).resolve()).as_posix()
             except (ValueError, OSError):
-                pass
+                # Files under the output dir (graphify-out/memory/ written by
+                # save-result) can sit outside a sub-folder scan root such as
+                # ./raw. Express them relative to root ("../graphify-out/memory/q.md")
+                # instead of leaking an absolute path into graph.json (#1418).
+                p = _relpath_if_under_out_dir(p, root) or p
+    elif root and isinstance(p, str):
+        # Subagents copy FILE_LIST paths verbatim, which may be relative to the
+        # process cwd ("raw/papers/x.md") rather than to the scan root
+        # ("papers/x.md"). Rebase such paths onto root so every source_file in
+        # the graph shares one base folder.
+        p = _rebase_cwd_relative(p, str(root), os.getcwd())
     return p
+
+
+def _relpath_if_under_out_dir(p: str, root: str) -> str | None:
+    from .paths import GRAPHIFY_OUT
+    try:
+        out_dir = Path(GRAPHIFY_OUT).resolve()
+        Path(p).resolve().relative_to(out_dir)
+        return Path(os.path.relpath(p, root)).as_posix()
+    except (ValueError, OSError):
+        return None
+
+
+@functools.lru_cache(maxsize=65536)
+def _rebase_cwd_relative(p: str, root: str, cwd: str) -> str:
+    try:
+        root_path = Path(root).resolve()
+        if (root_path / p).exists():
+            return p
+        cwd_candidate = (Path(cwd) / p).resolve()
+        if not cwd_candidate.exists():
+            return p
+        return cwd_candidate.relative_to(root_path).as_posix()
+    except (ValueError, OSError):
+        return p
 
 
 def _abs_identity(p: str | None, root: str | None = None) -> str | None:

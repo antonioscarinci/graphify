@@ -818,3 +818,13 @@ def test_god_node_article_no_direction_marker_on_undirected_graph():
     G.add_edge("b", "hub", relation="calls")
     article = _god_node_article(G, "hub", {})
     assert "(incoming)" not in article
+
+def test_to_wiki_keeps_user_notes_and_removes_stale_articles(tmp_path):
+    G = _make_graph()
+    to_wiki(G, COMMUNITIES, tmp_path, community_labels={0: "Old Name", 1: "Rendering Layer"})
+    assert (tmp_path / "Old_Name.md").exists()
+    (tmp_path / "my-notes.md").write_text("# My notes\n\nhand-written", encoding="utf-8")
+    to_wiki(G, COMMUNITIES, tmp_path, community_labels=LABELS)
+    assert not (tmp_path / "Old_Name.md").exists()  # stale generated article removed
+    assert (tmp_path / "my-notes.md").read_text(encoding="utf-8").endswith("hand-written")
+    assert (tmp_path / "Parsing_Layer.md").exists()

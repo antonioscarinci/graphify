@@ -2414,3 +2414,46 @@ def test_has_parallel_links_antiparallel_is_not_parallel_when_directed():
     ]
     assert has_parallel_links(links, directed=True) is False
     assert has_parallel_links(links, directed=False) is True
+
+def _doc(nid, sf, ft="document"):
+    return {"id": nid, "label": nid, "file_type": ft, "source_file": sf}
+
+
+# ── source_file base folder ───────────────────────────────────────────────────
+
+def test_norm_source_file_rebases_cwd_relative_paths(tmp_path, monkeypatch):
+    """Subagents copy paths verbatim; a cwd-relative "raw/papers/x.md" must
+    become root-relative "papers/x.md" when the scan root is ./raw."""
+    from graphify.build import _norm_source_file
+    (tmp_path / "raw" / "papers").mkdir(parents=True)
+    (tmp_path / "raw" / "papers" / "x.md").write_text("x", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    root = str((tmp_path / "raw").resolve())
+    assert _norm_source_file("raw/papers/x.md", root) == "papers/x.md"
+    assert _norm_source_file("raw\\papers\\x.md", root) == "papers/x.md"
+    assert _norm_source_file("papers/x.md", root) == "papers/x.md"      # already root-relative
+    assert _norm_source_file("raw/missing.md", root) == "raw/missing.md"  # unknown: untouched
+    assert _norm_source_file("raw/papers/x.md", None) == "raw/papers/x.md"
+
+
+def test_norm_source_file_out_dir_paths_stay_relative(tmp_path, monkeypatch):
+    from graphify.build import _norm_source_file
+    (tmp_path / "raw").mkdir()
+    mem = tmp_path / "graphify-out" / "memory"
+    mem.mkdir(parents=True)
+    (mem / "q.md").write_text("q", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    root = str((tmp_path / "raw").resolve())
+    assert _norm_source_file(str(mem / "q.md"), root) == "../graphify-out/memory/q.md"
+
+
+def test_build_merge_heals_mixed_base_folders(tmp_path, monkeypatch):
+    (tmp_path / "raw" / "papers").mkdir(parents=True)
+    (tmp_path / "raw" / "papers" / "x.md").write_text("x", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    from graphify.export import to_json
+    G0 = build([{"nodes": [_doc("a", "raw/papers/x.md"), _doc("b", "papers/x.md")], "edges": []}], dedup=False)
+    graph_path = tmp_path / "graph.json"
+    assert to_json(G0, {}, str(graph_path), force=True, built_at_commit="x")
+    G = build_merge([], graph_path, dedup=False, root=tmp_path / "raw")
+    assert {d["source_file"] for _, d in G.nodes(data=True)} == {"papers/x.md"}
