@@ -2936,9 +2936,37 @@ def load_manifest(
     if root is None:
         return _collapse_manifest_duplicates(raw.items(), _nfc)
     anchor = _manifest_storage_anchor(manifest_path, root) or root
+    anchor = _legacy_subfolder_anchor(raw, anchor, root)
     return _collapse_manifest_duplicates(
         raw.items(), lambda k: _nfc(_to_absolute_from_storage(k, anchor))
     )
+
+
+def _legacy_subfolder_anchor(raw: dict, anchor: Path, root: Path) -> Path:
+    """The base a manifest's relative keys were written against.
+
+    Since #3785 a manifest under ``<repo>/graphify-out`` stores keys relative to
+    ``<repo>`` even when the scan root is a subfolder (``graphify raw``). A
+    manifest written before that stored them relative to the scan root:
+    ``md/a.md``, not ``raw/md/a.md``. Read against ``<repo>`` those keys name
+    nothing, and the first --update after an upgrade queued the whole corpus.
+    Decide once per manifest, not per key, so a file deleted since is still
+    reported under the base its siblings use: whichever base more of the
+    relative keys exist under. The next save writes the current layout.
+    """
+    try:
+        if Path(anchor).resolve() == Path(root).resolve():
+            return anchor
+    except (OSError, RuntimeError):
+        return anchor
+    relative = [k for k in raw if isinstance(k, str) and k and not _looks_absolute(k)]
+    if not relative:
+        return anchor
+
+    def _hits(base: Path) -> int:
+        return sum(Path(_to_absolute_from_storage(k, base)).exists() for k in relative)
+
+    return root if _hits(root) > _hits(anchor) else anchor
 
 
 def _checkout_prefix(abs_key: str, relative_keys: set[str]) -> str | None:

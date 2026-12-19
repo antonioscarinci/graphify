@@ -550,3 +550,40 @@ def test_update_does_not_resurrect_a_dropped_cross_file_edge_via_context(tmp_pat
         and e.get("relation") in ("imports", "calls")
     ]
     assert not stale, f"dropped cross-file edge resurrected via context index: {stale}"
+
+
+def test_manifest_written_before_3785_relative_to_a_subfolder_root_still_matches(tmp_path, monkeypatch):
+    """A manifest older than #3785 stored keys relative to the scan root (``md/a.md``
+    for ``graphify raw``). Reading them against the folder holding graphify-out
+    (``<vault>/md/a.md``) matched nothing, so the first --update after an upgrade
+    queued the whole corpus for re-extraction."""
+    from graphify.detect import detect_incremental, load_manifest, save_manifest
+
+    vault = tmp_path / "vault"
+    raw = vault / "raw"
+    (raw / "md").mkdir(parents=True)
+    for name in ("a.md", "b.md"):
+        (raw / "md" / name).write_text(f"# {name}\n\nsome words here\n", encoding="utf-8")
+    monkeypatch.chdir(vault)
+    manifest = vault / "graphify-out" / "manifest.json"
+    files = {"document": [str(raw / "md" / "a.md"), str(raw / "md" / "b.md")]}
+    save_manifest(files, str(manifest), root=raw)
+    current = json.loads(manifest.read_text(encoding="utf-8"))
+    assert set(current) == {"raw/md/a.md", "raw/md/b.md"}
+
+    # The pre-#3785 layout of the same manifest.
+    legacy = {k[len("raw/"):]: v for k, v in current.items()}
+    manifest.write_text(json.dumps(legacy), encoding="utf-8")
+
+    result = detect_incremental(raw, manifest_path=str(manifest))
+    assert result["new_total"] == 0, result["new_files"]
+    assert result["deleted_files"] == []
+
+    # A file deleted since is reported under the scan root, like the graph's sources.
+    (raw / "md" / "b.md").unlink()
+    loaded = load_manifest(str(manifest), root=raw)
+    assert {Path(k).resolve() for k in loaded} == {(raw / "md" / "a.md").resolve(), (raw / "md" / "b.md").resolve()}
+
+    # The next save rewrites the keys in the current layout.
+    save_manifest({"document": [str(raw / "md" / "a.md")]}, str(manifest), root=raw)
+    assert "raw/md/a.md" in json.loads(manifest.read_text(encoding="utf-8"))
