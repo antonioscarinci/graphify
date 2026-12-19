@@ -8,8 +8,8 @@ update. A list an earlier run left must not hold back this run's files.
 
 These tests run the blocks of each host's rendered ``references/update.md`` (and, for Step 9, its
 rendered core skill) on a seeded project, then ask ``detect_incremental`` what the next run would
-queue. Hosts that render the same blocks share a case. Windows renders Step 9 for PowerShell, so
-it has no case in the Step 9 test; its ``update.md`` blocks are bash like every other host's.
+queue. Hosts that render the same blocks share a case. Windows renders ``update.md`` and Step 9 for
+PowerShell, so it has no case here.
 """
 from __future__ import annotations
 
@@ -82,6 +82,8 @@ def _cases(*, step9: bool) -> list:
     for host in hosts:
         rendered = {a.path: a.content for a in gen.render_all(platforms, only=host)}
         update = _bash_blocks(rendered[f"graphify/skills/{host}/references/update.md"])
+        if not update:  # update.md rendered for PowerShell (windows)
+            continue
         blocks = (_one(update, "result = detect_incremental("),
                   _one(update, "'all_files': r.get('files'"),
                   _one(update, "build_merge("))

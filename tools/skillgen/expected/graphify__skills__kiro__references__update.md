@@ -85,14 +85,14 @@ If `code_only` is False (any changed file is a doc/paper/image/video): **first, 
 If no new files exist (only deletions), create an empty extraction so the merge step can prune:
 
 ```bash
-if [ ! -f graphify-out/.graphify_extract.json ]; then
-    echo '[graphify update] Only deletions -- creating empty extraction for merge.'
-    $(cat graphify-out/.graphify_python) -c "
+$(cat graphify-out/.graphify_python) -c "
 import json
 from pathlib import Path
-Path('graphify-out/.graphify_extract.json').write_text(json.dumps({'nodes':[],'edges':[],'hyperedges':[],'input_tokens':0,'output_tokens':0}), encoding='utf-8')
+p = Path('graphify-out/.graphify_extract.json')
+if not p.exists():
+    print('[graphify update] Only deletions -- creating empty extraction for merge.')
+    p.write_text(json.dumps({'nodes':[],'edges':[],'hyperedges':[],'input_tokens':0,'output_tokens':0}), encoding='utf-8')
 "
-fi
 ```
 
 
@@ -150,6 +150,11 @@ merged_out = {
     'hyperedges': list(G.graph.get('hyperedges', [])),
     'input_tokens': new_extraction.get('input_tokens', 0),
     'output_tokens': new_extraction.get('output_tokens', 0),
+    # Step 4 rebuilds from this file: keep the sources build_merge replaced or pruned
+    # and the ids its dedup folded, or Step 4's write guard (#479) takes the old ids
+    # of a deleted or re-extracted file for lost content and refuses to save.
+    '_replaced_sources': list(G.graph.get('_replaced_sources', [])),
+    '_dedup_remap': dict(G.graph.get('_dedup_remap', {})),
 }
 Path('graphify-out/.graphify_extract.json').write_text(json.dumps(merged_out, ensure_ascii=False), encoding=\"utf-8\")
 print(f'[graphify update] Merged extraction written ({len(merged_out[\"nodes\"])} nodes, {len(merged_out[\"edges\"])} edges)')

@@ -481,6 +481,18 @@ def to_json(G: nx.Graph, communities: dict[int, list[str]], output_path: str, *,
                 merged += _dedup_shrink_allowance(
                     existing_ids, set(G.nodes), dedup_remap,
                 )
+            # Nodes of files build_merge pruned (deleted) or replaced (re-extracted)
+            # may go: that shrink is the update itself. The extract CLI writes with
+            # force after a complete extraction for the same reason; the skills'
+            # --update runbook rebuilds in Step 4 and only has this accounting.
+            if replaced_sources:
+                from graphify.build import _norm_source_file
+                _replaced_norm = {s for x in replaced_sources if (s := _norm_source_file(x))}
+                merged += sum(
+                    1 for n in existing_nodes
+                    if isinstance(n, dict) and isinstance(n.get("source_file"), str)
+                    and _norm_source_file(n["source_file"]) in _replaced_norm
+                )
             if new_n < existing_n - merged:
                 import sys as _sys
                 print(

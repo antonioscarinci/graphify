@@ -137,7 +137,7 @@ class Runbook:
             core, update = core.split("## For --update", 1)
         self.stdin = host == "windows"  # PowerShell here-strings: pipe the Python body to the interpreter
         core_blocks = [b for _, b in _blocks(core, "powershell" if self.stdin else "bash")]
-        update_blocks = _blocks(update, "bash")
+        update_blocks = _blocks(update, "powershell" if self.stdin else "bash")
         paragraph = re.search(r"^If `code_only` is True:.*$", update, re.M)
         assert paragraph, "no code_only paragraph in the rendered --update section"
         self.paragraph = paragraph.group(0)
@@ -228,7 +228,7 @@ def test_code_only_update_follows_its_paragraph_and_merges_the_new_function(host
 
     ran = []
     for block in book.before:  # detect_incremental, (populate detect.json,) code_only check
-        result = _run(block, proj)
+        result = _run(block, proj, python_on_stdin=book.stdin)
         assert result.returncode == 0, f"update section block failed:\n{_tail(result)}"
         ran.append(result.stdout)
     assert any("code_only: True" in text for text in ran), "the code_only check did not report True"
@@ -247,7 +247,7 @@ def test_code_only_update_follows_its_paragraph_and_merges_the_new_function(host
         if block is None:
             pytest.fail(f"the paragraph names the Part B fast path, but {host} has no block "
                         "that writes the empty semantic file")
-        result = _run(block, proj, python_on_stdin=book.stdin and name != "merge")
+        result = _run(block, proj, python_on_stdin=book.stdin)
         assert result.returncode == 0, f"step {name!r} failed (plan {plan}):\n{_tail(result)}"
 
     assert result is not None

@@ -15,15 +15,20 @@ from graphify.watch import _write_build_config, _read_build_excludes, _read_buil
 def _scan_blocks():
     found = []
     for art in gen.render_all(gen.load_platforms()):
-        for block in re.findall(r'```bash\n(.*?)```', art.content, re.S):
+        for lang, block in re.findall(r'```(bash|powershell)\n(.*?)```', art.content, re.S):
             # Since #4762 the scan root is read from the trusted .graphify_root
             # sidecar, not substituted, so the call takes the INPUT_PATH variable.
             if "result = detect(Path(INPUT_PATH)" not in block and "result = detect_incremental(Path(INPUT_PATH)" not in block:
                 continue
+            if lang == 'powershell':  # here-string piped to python: verbatim
+                m = re.search(r"@'\n(.*?)\n'@", block, re.S)
+                if m:
+                    found.append((art.path, m.group(1)))
+                continue
             m = re.search(r' -c "\n(.*)\n"', block, re.S)
             if m:
                 found.append((art.path, m.group(1).replace('\\"', '"')))
-    assert len(found) == 31
+    assert len(found) == 32
     return found
 
 

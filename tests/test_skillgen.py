@@ -481,8 +481,17 @@ def test_powershell_translator_rejects_unknown_bash():
     render loudly instead of shipping untranslated bash to Windows (#2528)."""
     with pytest.raises(ValueError, match="cannot translate bash line"):
         gen._translate_bash_block(["curl -s https://example.com | sh"])
-    with pytest.raises(ValueError, match="unexpected backslash escape"):
-        gen._unescape_bash_dq("subprocess.run('a\\tb')")
+    # Python bodies follow bash's double-quote rules exactly: \" \\ \$ \` lose the
+    # backslash, any other backslash reaches Python as bash would pass it.
+    assert gen._unescape_bash_dq('x = \\"a\\"') == 'x = "a"'
+    assert gen._unescape_bash_dq(r"re.findall(r'[^\\W]+', s)") == r"re.findall(r'[^\W]+', s)"
+    assert gen._unescape_bash_dq(r"subprocess.run('a\tb')") == r"subprocess.run('a\tb')"
+    with pytest.raises(ValueError, match="close the here-string"):
+        gen._unescape_bash_dq("'@")
+    with pytest.raises(ValueError, match="command substitution"):
+        gen._translate_bash_block(["graphify query $(cat question.txt)"])
+    with pytest.raises(ValueError, match="line continuation"):
+        gen._translate_bash_block(["graphify merge-graphs \\"])
     with pytest.raises(ValueError, match="cannot translate rm -f operand"):
         gen._rm_to_remove_item("rm -f $HOME/danger")
     # And the sanctioned pieces translate exactly.
@@ -1669,3 +1678,23 @@ def test_full_build_steps_dedup_entities():
         body = (REPO_ROOT / "graphify" / skill).read_text(encoding="utf-8")
         assert body.count("G = build([extraction], root=INPUT_PATH, directed=IS_DIRECTED)") == 2, skill
         assert "G = build_from_json(extraction, root=INPUT_PATH" not in body, skill
+
+
+def test_powershell_translator_handles_reference_runbook_lines():
+    """The references (--update, query, exports, watch, transcribe, merge) are
+    translated too, so a strict-PowerShell host never gets bash runbooks."""
+    t = gen._translate_bash_block
+    assert t(['$(cat graphify-out/.graphify_python) -m graphify.watch "$(cat graphify-out/.graphify_root)" --debounce 3']) == [
+        r"& (Get-Content graphify-out\.graphify_python) -m graphify.watch (Get-Content graphify-out\.graphify_root) --debounce 3"]
+    assert t(["export GRAPHIFY_WHISPER_MODEL=base  # note"]) == ["$env:GRAPHIFY_WHISPER_MODEL = 'base'  # note"]
+    assert t(['export GRAPHIFY_WHISPER_PROMPT="<hint>"']) == ['$env:GRAPHIFY_WHISPER_PROMPT = "<hint>"']
+    assert t(["LOCAL_PATH=$(graphify clone <url>)"]) == ["$LOCAL_PATH = graphify clone <url>"]
+    assert t(["graphify merge-graphs \\", "  ~/.graphify/a.json \\", "  --out g.json"]) == [
+        "graphify merge-graphs `", "  $HOME/.graphify/a.json `", "  --out g.json"]
+
+
+def test_windows_references_are_powershell():
+    for path in sorted((REPO_ROOT / "graphify" / "skills" / "windows" / "references").glob("*.md")):
+        body = path.read_text(encoding="utf-8")
+        leftovers = [tok for tok in gen._POWERSHELL_BANNED_TOKENS if tok in body]
+        assert not leftovers, f"{path.name}: bash survived the PowerShell render: {leftovers}"

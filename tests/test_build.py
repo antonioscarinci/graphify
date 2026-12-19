@@ -2457,3 +2457,62 @@ def test_build_merge_heals_mixed_base_folders(tmp_path, monkeypatch):
     assert to_json(G0, {}, str(graph_path), force=True, built_at_commit="x")
     G = build_merge([], graph_path, dedup=False, root=tmp_path / "raw")
     assert {d["source_file"] for _, d in G.nodes(data=True)} == {"papers/x.md"}
+
+
+def _skill_update_round_trip(tmp_path, *, carry: bool) -> bool:
+    """The skills' --update runbook: build_merge, write the merged graph to an
+    extraction file, rebuild it with build() in Step 4, then to_json."""
+    from graphify.cluster import cluster
+    from graphify.export import to_json
+
+    root = tmp_path
+    root.mkdir(parents=True)
+    for name in ("a.md", "b.md", "c.md"):
+        (root / name).write_text("x", encoding="utf-8")
+
+    def doc(stem, tag):
+        sf = str(root / f"{stem}.md")
+        return [
+            {"id": f"{stem}_doc_{tag}", "label": f"{stem} doc", "file_type": "document", "source_file": sf},
+            {"id": f"{stem}_c_{tag}", "label": f"{stem} idea {tag}", "file_type": "concept", "source_file": sf},
+        ], [{"source": f"{stem}_doc_{tag}", "target": f"{stem}_c_{tag}", "relation": "references",
+             "confidence": "EXTRACTED", "source_file": sf}]
+
+    nodes, edges = [], []
+    for stem in ("a", "b", "c"):
+        n, e = doc(stem, "v1")
+        nodes += n
+        edges += e
+    G0 = build([{"nodes": nodes, "edges": edges}], root=str(root))
+    graph_path = tmp_path / "graph.json"
+    assert to_json(G0, cluster(G0), str(graph_path))
+
+    # c.md deleted; a.md re-extracted with new ids (LLM output differs run to run).
+    (root / "c.md").unlink()
+    n, e = doc("a", "v2")
+    G = build_merge([{"nodes": n, "edges": e}], graph_path=str(graph_path),
+                    prune_sources=[str(root / "c.md")], root=str(root))
+    merged = {
+        "nodes": [{"id": i, **d} for i, d in G.nodes(data=True)],
+        "edges": [{**d, "source": d.get("_src", u), "target": d.get("_tgt", v)} for u, v, d in G.edges(data=True)],
+    }
+    if carry:
+        merged["_replaced_sources"] = list(G.graph.get("_replaced_sources", []))
+        merged["_dedup_remap"] = dict(G.graph.get("_dedup_remap", {}))
+    merged = json.loads(json.dumps(merged))  # the runbook's file round trip
+
+    G4 = build([merged], root=str(root))
+    written = to_json(G4, cluster(G4), str(graph_path))
+    if written:
+        saved = json.loads(graph_path.read_text(encoding="utf-8"))
+        assert "_replaced_sources" not in saved.get("graph", {})
+        ids = {n["id"] for n in saved["nodes"]}
+        assert "a_c_v2" in ids and "c_c_v1" not in ids and "b_c_v1" in ids
+    return written
+
+
+def test_skill_update_round_trip_keeps_write_guard_accounting(tmp_path):
+    """#479 guard: without build_merge's replaced/pruned sources, Step 4 takes the
+    old ids of a deleted or re-extracted file for lost content and refuses."""
+    assert _skill_update_round_trip(tmp_path / "carry", carry=True) is True
+    assert _skill_update_round_trip(tmp_path / "plain", carry=False) is False

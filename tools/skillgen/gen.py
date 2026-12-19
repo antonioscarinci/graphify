@@ -478,9 +478,16 @@ _PY_INVOKE_PS_OPEN = "@'"
 # which defaults to US-ASCII: every non-ASCII character in the piped program
 # (a community label such as "σ² Ökonomie", a path with "’") silently became
 # "?". Python decodes a program read from stdin as UTF-8, so switch the pipe
-# to BOM-less UTF-8 right before each here-string. PowerShell 7 already
-# defaults to UTF-8; the line is a no-op there.
-_PS_UTF8_PIPE = "$OutputEncoding = New-Object System.Text.UTF8Encoding $false"
+# to BOM-less UTF-8 right before each here-string. The way back has the same
+# problem: Python writing to a pipe uses the ANSI code page (cp1252), so a block
+# printing a label such as "σ-scaling" died with UnicodeEncodeError. Python is
+# told to write UTF-8 and the console to read it as UTF-8; a host without a
+# console cannot set that, hence the try. PowerShell 7 already pipes UTF-8.
+_PS_UTF8_PIPE = (
+    "$OutputEncoding = New-Object System.Text.UTF8Encoding $false; "
+    "$env:PYTHONIOENCODING = 'utf-8'; "
+    "try { [Console]::OutputEncoding = $OutputEncoding } catch {}"
+)
 _PY_INVOKE_PS_CLOSE = "'@ | & (Get-Content graphify-out\\.graphify_python) -"
 _MKDIR_POSIX = "mkdir -p graphify-out"
 _MKDIR_PS = "New-Item -ItemType Directory -Force -Path graphify-out | Out-Null"
@@ -497,18 +504,14 @@ _POWERSHELL_BANNED_TOKENS = ("$(cat ", "rm -f ", "2>/dev/null", "```bash")
 def _unescape_bash_dq(line: str) -> str:
     """Turn one line of a bash ``-c "..."`` body into its verbatim (here-string) form.
 
-    Inside bash double quotes every literal ``"`` is written ``\\"``; a
-    single-quoted here-string is verbatim, so those escapes are dropped. Anything
-    else backslashed (except a Python ``'\\n'`` string literal, the only other
-    backslash the core bodies carry) is unexpected bash escaping and fails loudly,
-    as does a line that would terminate the here-string early.
+    Applies bash's double-quote rules exactly: a backslash before ``"``, ``\\``,
+    ``$`` or a backtick is dropped, any other backslash (``'\\n'``, ``r'\\W'`` after
+    unescaping) is kept, so the here-string carries the program bash would have run.
+    A line that would terminate the here-string early fails loudly.
     """
-    body = line.replace('\\"', '"')
+    body = re.sub(r'\\(["\\$`])', r"\1", line)
     if body.lstrip().startswith("'@"):
         raise ValueError(f"python body line would close the here-string: {line!r}")
-    for m in re.finditer(r"\\(.)", body):
-        if m.group(1) != "n":
-            raise ValueError(f"unexpected backslash escape in python body line: {line!r}")
     return body
 
 
@@ -526,11 +529,61 @@ def _rm_to_remove_item(cmd: str) -> str:
     return f"Remove-Item -Force -ErrorAction SilentlyContinue {joined}"
 
 
+_PY_MODULE_POSIX = "$(cat graphify-out/.graphify_python) -m "
+_PY_MODULE_PS = "& (Get-Content graphify-out\\.graphify_python) -m "
+_ROOT_ARG_POSIX = '"$(cat graphify-out/.graphify_root)"'
+_ROOT_ARG_PS = "(Get-Content graphify-out\\.graphify_root)"
+
+
+def _ps_args(text: str) -> str:
+    """Translate the argument part of a command line: ``~/`` is not expanded for
+    native programs in Windows PowerShell 5.1, ``$HOME/`` is."""
+    text = re.sub(r"(?<![\w/])~/", "$HOME/", text)
+    if "$(" in text:
+        raise ValueError(f"cannot translate command substitution to PowerShell: {text!r}")
+    return text
+
+
+def _translate_command_line(line: str) -> str | None:
+    """Translate one non-python bash command line, or return None if unknown.
+
+    Covers the reference runbooks' shapes: ``python -m module args``, ``export
+    NAME=value``, ``NAME=$(graphify ...)`` and plain ``graphify`` calls.
+    """
+    indent = line[: len(line) - len(line.lstrip())]
+    stripped = line.strip()
+    if stripped.startswith(_PY_MODULE_POSIX):
+        rest = stripped[len(_PY_MODULE_POSIX):].replace(_ROOT_ARG_POSIX, _ROOT_ARG_PS)
+        return indent + _PY_MODULE_PS + _ps_args(rest)
+    m = re.fullmatch(r"export ([A-Z_][A-Z0-9_]*)=(\"[^\"]*\"|'[^']*'|[^\s#'\"]+)(\s+#.*)?", stripped)
+    if m:
+        value = m.group(2)
+        if value[0] not in "\"'":
+            value = f"'{value}'"
+        return f"{indent}$env:{m.group(1)} = {value}{m.group(3) or ''}"
+    m = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)=\$\((graphify .*)\)", stripped)
+    if m:
+        return f"{indent}${m.group(1)} = {_ps_args(m.group(2))}"
+    if stripped.startswith("graphify "):
+        return indent + _ps_args(stripped)
+    return None
+
+
 def _translate_bash_block(lines: list[str]) -> list[str]:
     """Translate the body of one ```` ```bash ```` fence to PowerShell."""
     out: list[str] = []
     in_py = False
+    continued = False  # previous command line ended in a `` \`` continuation
     for line in lines:
+        if continued:
+            body = line.rstrip()
+            continued = body.endswith(" \\")
+            if continued:
+                body = body[:-2] + " `"
+            if not re.fullmatch(r"\s+\S.*", body):
+                raise ValueError(f"cannot translate continuation line to PowerShell: {line!r}")
+            out.append(_ps_args(body))
+            continue
         if in_py:
             if line == '"':
                 out.append(_PY_INVOKE_PS_CLOSE)
@@ -547,12 +600,21 @@ def _translate_bash_block(lines: list[str]) -> list[str]:
             out.append(_FIND_CHUNKS_PS)
         elif line.strip().startswith("rm -f "):
             out.append(_rm_to_remove_item(line))
-        elif not line.strip() or line.lstrip().startswith("#") or line.startswith("graphify "):
-            out.append(line)  # blank lines, comments, and graphify CLI calls are shell-neutral
+        elif not line.strip() or line.lstrip().startswith("#"):
+            out.append(line)  # blank lines and comments are shell-neutral
         else:
-            raise ValueError(f"cannot translate bash line to PowerShell: {line!r}")
+            cmd = line.rstrip()
+            continued = cmd.endswith(" \\")
+            if continued:
+                cmd = cmd[:-2]
+            translated = _translate_command_line(cmd)
+            if translated is None:
+                raise ValueError(f"cannot translate bash line to PowerShell: {line!r}")
+            out.append(translated + (" `" if continued else ""))
     if in_py:
         raise ValueError("unterminated python -c body in bash fence")
+    if continued:
+        raise ValueError("bash fence ends in a line continuation")
     return out
 
 
@@ -721,6 +783,10 @@ def render(platform: Platform) -> list[RenderedArtifact]:
             body = _render_agents_md_hooks(platform)
         else:
             body = _read_fragment(references[name])
+        if platform.shell == "powershell":
+            # The references are runbooks too (--update, query, exports, ...):
+            # a strict-PowerShell host needs them translated like the core.
+            body = _core_to_powershell(body)
         rel = f"{platform.refs_dst}/{name}.md"
         artifacts.append(RenderedArtifact(rel, body))
     return artifacts

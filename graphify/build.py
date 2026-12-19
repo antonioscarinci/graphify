@@ -2783,7 +2783,38 @@ def build(
     # (#4940). Popped by to_json, so it is not stored in graph.json.
     if _dedup_remap:
         G.graph.setdefault("_dedup_remap", {}).update(_dedup_remap)
+    _carry_merge_accounting(G, extractions)
     return G
+
+
+def _carry_merge_accounting(G, extractions: list[dict]) -> None:
+    """Carry build_merge's write-guard accounting through an extraction file.
+
+    The skills' --update runbook runs build_merge, writes the merged graph to
+    ``.graphify_extract.json`` and rebuilds it in Step 4 with ``build``. The
+    sources build_merge replaced or pruned (``_replaced_sources``) and the ids
+    its dedup folded (``_dedup_remap``) would be lost on that round trip, and
+    to_json's #479 guard would then refuse the write: every node of a deleted
+    file, and every old id of a re-extracted one, looks like lost content. The
+    runbook stores both keys in the extraction; this hands them back to
+    ``G.graph`` for to_json, which pops them so they never reach graph.json.
+    """
+    replaced: set[str] = set(G.graph.get("_replaced_sources") or ())
+    remap: dict[str, str] = {}
+    for ext in extractions:
+        if not isinstance(ext, dict):
+            continue
+        sources = ext.get("_replaced_sources")
+        if isinstance(sources, list):
+            replaced.update(s for s in sources if isinstance(s, str))
+        folds = ext.get("_dedup_remap")
+        if isinstance(folds, dict):
+            remap.update({k: v for k, v in folds.items() if isinstance(k, str) and isinstance(v, str)})
+    if replaced:
+        G.graph["_replaced_sources"] = sorted(replaced)
+    if remap:
+        # This run's own folds win over the carried ones for the same id.
+        G.graph["_dedup_remap"] = {**remap, **(G.graph.get("_dedup_remap") or {})}
 
 
 def take_shrink_accounting(G) -> tuple[int, int]:
