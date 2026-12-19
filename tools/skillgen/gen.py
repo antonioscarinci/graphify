@@ -474,6 +474,13 @@ def _render_frontmatter(platform: Platform) -> str:
 
 _PY_INVOKE_POSIX = '$(cat graphify-out/.graphify_python) -c "'
 _PY_INVOKE_PS_OPEN = "@'"
+# Windows PowerShell 5.1 pipes text to a native program in $OutputEncoding,
+# which defaults to US-ASCII: every non-ASCII character in the piped program
+# (a community label such as "σ² Ökonomie", a path with "’") silently became
+# "?". Python decodes a program read from stdin as UTF-8, so switch the pipe
+# to BOM-less UTF-8 right before each here-string. PowerShell 7 already
+# defaults to UTF-8; the line is a no-op there.
+_PS_UTF8_PIPE = "$OutputEncoding = New-Object System.Text.UTF8Encoding $false"
 _PY_INVOKE_PS_CLOSE = "'@ | & (Get-Content graphify-out\\.graphify_python) -"
 _MKDIR_POSIX = "mkdir -p graphify-out"
 _MKDIR_PS = "New-Item -ItemType Directory -Force -Path graphify-out | Out-Null"
@@ -531,6 +538,7 @@ def _translate_bash_block(lines: list[str]) -> list[str]:
             else:
                 out.append(_unescape_bash_dq(line))
         elif line == _PY_INVOKE_POSIX:
+            out.append(_PS_UTF8_PIPE)
             out.append(_PY_INVOKE_PS_OPEN)
             in_py = True
         elif line == _MKDIR_POSIX:

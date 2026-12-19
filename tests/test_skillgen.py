@@ -1140,7 +1140,7 @@ def test_semantic_cache_calls_pass_prompt_file_for_every_split_host():
     for a in bodies:
         for call in ("check_semantic_cache(", "save_semantic_cache("):
             line = next(ln for ln in a.content.splitlines() if call in ln and "import" not in ln)
-            assert "prompt_file='SPEC_PATH'" in line, (
+            assert "prompt_file=r'SPEC_PATH'" in line, (
                 f"{a.path}: {call} must pass prompt_file so entries are attributed "
                 f"to the extraction prompt (#1939) — got: {line.strip()}"
             )
@@ -1643,3 +1643,29 @@ def test_extraction_specs_require_a_coverage_entry_for_every_file():
     assert seen_variants == {"verbose", "compact", "compact-disk"}, (
         "this test must cover every spec variant, not just one"
     )
+
+
+def test_powershell_render_pipes_python_as_utf8():
+    """Windows PowerShell 5.1 pipes to native programs in US-ASCII: without a
+    UTF-8 $OutputEncoding, a community label such as "σ² Ökonomie" typed into a
+    piped block silently became "?? ?konomie" in graph.json and the report."""
+    body = (REPO_ROOT / "graphify" / "skill-windows.md").read_text(encoding="utf-8").split("\n")
+    piped = [i for i, l in enumerate(body) if l.startswith("'@ | & (Get-Content graphify-out\\.graphify_python) -")]
+    assert piped, "no piped python blocks in the windows skill"
+    for close in piped:
+        open_ = max(i for i in range(close) if body[i] == "@'")
+        assert body[open_ - 1] == gen._PS_UTF8_PIPE, (
+            f"skill-windows.md:{open_ + 1}: piped python here-string is not preceded by the UTF-8 pipe line"
+        )
+    posix = (REPO_ROOT / "graphify" / "skill.md").read_text(encoding="utf-8")
+    assert "$OutputEncoding" not in posix
+
+
+def test_full_build_steps_dedup_entities():
+    """The skill's Step 4/5 must build with build() (entity dedup), not
+    build_from_json(): otherwise the same concept from N papers stays N nodes
+    on a full build while --update (build_merge) merges them."""
+    for skill in ("skill.md", "skill-windows.md"):
+        body = (REPO_ROOT / "graphify" / skill).read_text(encoding="utf-8")
+        assert body.count("G = build([extraction], root=INPUT_PATH, directed=IS_DIRECTED)") == 2, skill
+        assert "G = build_from_json(extraction, root=INPUT_PATH" not in body, skill

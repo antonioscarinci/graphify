@@ -164,6 +164,7 @@ If the import succeeds, print nothing and move straight to Step 2.
 ### Step 2 - Detect files
 
 ```powershell
+$OutputEncoding = New-Object System.Text.UTF8Encoding $false
 @'
 import json
 from graphify.detect import detect
@@ -232,6 +233,7 @@ Note: Parallelizing AST + semantic saves 5-15s on large corpora. AST is determin
 For any code files detected, run AST extraction in parallel with Part B subagents:
 
 ```powershell
+$OutputEncoding = New-Object System.Text.UTF8Encoding $false
 @'
 import sys, json
 from graphify.extract import collect_files, extract
@@ -262,6 +264,7 @@ else:
 **Fast path:** If detection found zero docs, papers, and images (code-only corpus), skip Part B entirely and go straight to Part C. AST handles code - there is nothing for semantic subagents to do. **First write an empty semantic file** so Part C's merge has its input (it reads `.graphify_semantic.json` unconditionally; without this a code-only run hits `FileNotFoundError`):
 
 ```powershell
+$OutputEncoding = New-Object System.Text.UTF8Encoding $false
 @'
 import json
 from pathlib import Path
@@ -284,6 +287,7 @@ Before dispatching any subagents, check which files already have cached extracti
 SPEC_PATH below is the **absolute** path of the `references/extraction-spec.md` that ships beside this SKILL.md — the same file Step B2 loads and hands to every subagent. It is the extraction prompt, so cache entries are attributed to it: when a graphify upgrade changes the prompt, entries produced by the old one are re-extracted instead of replayed, and unchanged prompts keep their entries (#1939). Substitute the real path in both Step B0 and Step B3 — pass the same one to each, and do not drop the argument.
 
 ```powershell
+$OutputEncoding = New-Object System.Text.UTF8Encoding $false
 @'
 import json
 from graphify.cache import check_semantic_cache
@@ -296,7 +300,7 @@ detect = json.loads(Path('graphify-out/.graphify_detect.json').read_text(encodin
 all_files = [f for cat in ('document', 'paper', 'image') for f in detect['files'].get(cat, [])]
 
 INPUT_PATH = Path('graphify-out/.graphify_root').read_text(encoding="utf-8-sig").strip()
-cached_nodes, cached_edges, cached_hyperedges, uncached = check_semantic_cache(all_files, root=INPUT_PATH, prompt_file='SPEC_PATH')
+cached_nodes, cached_edges, cached_hyperedges, uncached = check_semantic_cache(all_files, root=INPUT_PATH, prompt_file=r'SPEC_PATH')
 
 # Always (re)write the cache file: write hits, else DELETE any leftover from a prior
 # run so Part C never merges a stale .graphify_cached.json (#1392).
@@ -362,6 +366,7 @@ If more than half the chunks failed or are missing, stop and tell the user to re
 A subagent that only read the first Read call's worth of a long file still writes a well-formed chunk, so "chunk file exists and parses" is not evidence of coverage. Compare each file's self-reported `coverage` against its real length:
 
 ```powershell
+$OutputEncoding = New-Object System.Text.UTF8Encoding $false
 @'
 import json, glob
 from pathlib import Path
@@ -402,6 +407,7 @@ Tell the user which files came up short and what was lost (the line counts are p
 
 Merge all chunk files into `.graphify_semantic_new.json`. **After each Agent call completes, read the real token counts from the Agent tool result's `usage` field and write them back into the chunk JSON before merging** — the chunk JSON itself always has placeholder zeros. Then run:
 ```powershell
+$OutputEncoding = New-Object System.Text.UTF8Encoding $false
 @'
 import json, glob
 from pathlib import Path
@@ -426,6 +432,7 @@ print(f'Merged {len(chunks)} chunks: {total_in:,} in / {total_out:,} out tokens'
 
 Save new results to cache. Pass the same SPEC_PATH as Step B0 — it stamps each entry with the prompt that produced it, and a write under a different prompt than the read lands where the next run won't look (#1939):
 ```powershell
+$OutputEncoding = New-Object System.Text.UTF8Encoding $false
 @'
 import json
 from graphify.cache import save_semantic_cache
@@ -438,7 +445,7 @@ uncached = [line for line in Path('graphify-out/.graphify_uncached.txt').read_te
 # (#2225). Same contract the library path uses for a truncated LLM response (#933/#1950).
 partial = [line for line in Path('graphify-out/.graphify_partial.txt').read_text(encoding="utf-8").splitlines() if line] if Path('graphify-out/.graphify_partial.txt').exists() else []
 INPUT_PATH = Path('graphify-out/.graphify_root').read_text(encoding="utf-8-sig").strip()
-saved = save_semantic_cache(new.get('nodes', []), new.get('edges', []), new.get('hyperedges', []), root=INPUT_PATH, allowed_source_files=uncached, prompt_file='SPEC_PATH', partial_source_files=partial)
+saved = save_semantic_cache(new.get('nodes', []), new.get('edges', []), new.get('hyperedges', []), root=INPUT_PATH, allowed_source_files=uncached, prompt_file=r'SPEC_PATH', partial_source_files=partial)
 note = f' ({len(partial)} left partial for retry)' if partial else ''
 print(f'Cached {saved} files' + note)
 '@ | & (Get-Content graphify-out\.graphify_python) -
@@ -446,6 +453,7 @@ print(f'Cached {saved} files' + note)
 
 Merge cached + new results into `graphify-out/.graphify_semantic.json`:
 ```powershell
+$OutputEncoding = New-Object System.Text.UTF8Encoding $false
 @'
 import json
 from pathlib import Path
@@ -479,6 +487,7 @@ Clean up temp files: `Remove-Item -Force -ErrorAction SilentlyContinue graphify-
 #### Part C - Merge AST + semantic into final extraction
 
 ```powershell
+$OutputEncoding = New-Object System.Text.UTF8Encoding $false
 @'
 import sys, json
 from pathlib import Path
@@ -524,13 +533,14 @@ print(f'Merged: {total} nodes, {edges} edges ({len(ast["nodes"])} AST + {len(sem
 
 ### Step 4 - Build graph, cluster, analyze, generate outputs
 
-**Before starting:** the code blocks below pass `directed=IS_DIRECTED` to `build_from_json()` and `force=IS_FORCE` to `to_json()`. Replace `IS_DIRECTED` with `True` if `--directed` was given (builds a `DiGraph` preserving edge direction source→target), otherwise `False` (the default undirected `Graph`). Replace `IS_FORCE` with `True` if `--force` was given (permits intentional shrink, e.g. after deleting files), otherwise `False`. Substitute both so no literal `IS_DIRECTED` or `IS_FORCE` is left in the code. INPUT_PATH is not substituted — each block reads the scan root from the trusted `graphify-out/.graphify_root` that Step 1 resolved.
+**Before starting:** the code blocks below pass `directed=IS_DIRECTED` to `build()` and `force=IS_FORCE` to `to_json()`. Replace `IS_DIRECTED` with `True` if `--directed` was given (builds a `DiGraph` preserving edge direction source→target), otherwise `False` (the default undirected `Graph`). Replace `IS_FORCE` with `True` if `--force` was given (permits intentional shrink, e.g. after deleting files), otherwise `False`. Substitute both so no literal `IS_DIRECTED` or `IS_FORCE` is left in the code. INPUT_PATH is not substituted — each block reads the scan root from the trusted `graphify-out/.graphify_root` that Step 1 resolved.
 
 ```powershell
 New-Item -ItemType Directory -Force -Path graphify-out | Out-Null
+$OutputEncoding = New-Object System.Text.UTF8Encoding $false
 @'
 import sys, json
-from graphify.build import build_from_json
+from graphify.build import build
 from graphify.cluster import cluster, score_all, stabilize_communities
 from graphify.analyze import god_nodes, surprising_connections, suggest_questions
 from graphify.report import generate
@@ -543,7 +553,8 @@ INPUT_PATH = Path('graphify-out/.graphify_root').read_text(encoding="utf-8-sig")
 
 # root= mirrors the --update runbook (#1361): relativize source_file to the same
 # base so the full build and incremental --update never drift apart on re-extract.
-G = build_from_json(extraction, root=INPUT_PATH, directed=IS_DIRECTED)
+# build() dedups entities (one node per concept across files, #2182); Step 5 must match.
+G = build([extraction], root=INPUT_PATH, directed=IS_DIRECTED)
 # Guard BEFORE any write: an empty extraction must not clobber a good graph.json /
 # GRAPH_REPORT.md / analysis sidecar. Check immediately after build (#1392).
 if G.number_of_nodes() == 0:
@@ -593,6 +604,7 @@ INPUT_PATH is read from `graphify-out/.graphify_root`; there is no path to subst
 A non-destructive diagnostic on the extraction, before labeling. It surfaces edge collapse, dangling/missing endpoints, and self-loops — the silent-corruption modes of incremental updates and AST/LLM id mismatches. Read-only; never aborts.
 
 ```powershell
+$OutputEncoding = New-Object System.Text.UTF8Encoding $false
 @'
 import json
 from pathlib import Path
@@ -622,9 +634,10 @@ Read `graphify-out/.graphify_analysis.json`. For each community key, look at its
 Then regenerate the report and save the labels for the visualizer:
 
 ```powershell
+$OutputEncoding = New-Object System.Text.UTF8Encoding $false
 @'
 import sys, json
-from graphify.build import build_from_json
+from graphify.build import build
 from graphify.cluster import score_all
 from graphify.analyze import god_nodes, surprising_connections, suggest_questions
 from graphify.report import generate
@@ -637,7 +650,7 @@ analysis   = json.loads(Path('graphify-out/.graphify_analysis.json').read_text(e
 INPUT_PATH = Path('graphify-out/.graphify_root').read_text(encoding="utf-8-sig").strip()
 
 # root= as in Step 4 / the --update runbook (#1361) — same base for node-key parity.
-G = build_from_json(extraction, root=INPUT_PATH, directed=IS_DIRECTED)
+G = build([extraction], root=INPUT_PATH, directed=IS_DIRECTED)
 communities = {int(k): v for k, v in analysis['communities'].items()}
 cohesion = {int(k): v for k, v in analysis['cohesion'].items()}
 tokens = {'input': extraction.get('input_tokens', 0), 'output': extraction.get('output_tokens', 0)}
@@ -694,6 +707,7 @@ These run only when their flag is present (`--wiki`, `--neo4j`/`--neo4j-push`, `
 ### Step 9 - Save manifest, update cost tracker, clean up, and report
 
 ```powershell
+$OutputEncoding = New-Object System.Text.UTF8Encoding $false
 @'
 import json
 from pathlib import Path
