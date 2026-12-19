@@ -19,6 +19,8 @@ from graphify.watch import _read_build_excludes, _read_build_gitignore
 # if it runs) keeps them unstamped. Only B3.5 rewrites the list, so drop one an earlier run
 # left: it would keep a file this run serves from the cache unstamped on every run (#4807).
 Path('graphify-out/.graphify_partial.txt').unlink(missing_ok=True)
+# A pre-update manifest copy left by an earlier run that never reached Step 9.
+Path('graphify-out/.graphify_manifest_before_update.json').unlink(missing_ok=True)
 INPUT_PATH = Path('graphify-out/.graphify_root').read_text(encoding="utf-8-sig").strip()
 result = detect_incremental(Path(INPUT_PATH), extra_excludes=_read_build_excludes(out_path()), gitignore=_read_build_gitignore(out_path()))
 new_total = result.get('new_total', 0)
@@ -193,6 +195,12 @@ _cleared = _dispatched - _stamped
 # scan_corpus = the RAW full corpus so in-root files newly excluded since last run
 # are dropped rather than masquerading as deletions; untouched rows preserved (#1908).
 _scan = {f for fl in incremental['files'].values() for f in fl}
+# Keep the pre-update manifest until Step 4 has saved the graph: if that save is
+# refused, Step 4 puts it back, so this run's files are queued again next time
+# instead of being recorded as done while missing from the graph.
+_mp = Path('graphify-out/manifest.json')
+if _mp.exists():
+    Path('graphify-out/.graphify_manifest_before_update.json').write_bytes(_mp.read_bytes())
 save_manifest(_manifest_files, root=INPUT_PATH, scan_corpus=_scan, clear_semantic=_cleared or None)
 print('[graphify update] Manifest saved.')
 '@ | & (Get-Content graphify-out\.graphify_python) -
