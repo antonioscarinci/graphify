@@ -2365,36 +2365,11 @@ def detect(root: Path, *, follow_symlinks: bool | None = None, google_workspace:
             explicit_cache=explicit_ignore_cache,
         )
 
-    # Always include graphify-out/memory/ - query results filed back into the graph.
-    # `graphify save-result` writes to <cwd>/graphify-out/memory (or the output
-    # dir given as cache_root), which is not under root when the scan root is a
-    # sub-folder such as ./raw; check those too. The cwd one only applies when
-    # root lies inside cwd, so scanning an unrelated project never pulls in this
-    # project's memory.
-    memory_candidates = [root / GRAPHIFY_OUT / "memory"]
-    if cache_root is not None:
-        memory_candidates.append(Path(cache_root) / GRAPHIFY_OUT / "memory")
-    try:
-        root.relative_to(Path.cwd().resolve())
-        memory_candidates.append(Path(GRAPHIFY_OUT).resolve() / "memory")
-    except (ValueError, OSError):
-        pass
-    memory_dirs: list[Path] = []
-    for _cand in memory_candidates:
-        try:
-            _cand = _cand.resolve()
-        except OSError:
-            continue
-        if _cand.is_dir() and _cand not in memory_dirs:
-            memory_dirs.append(_cand)
-    scan_paths = [root, *memory_dirs]  # `seen` dedupes files reached twice
-
-    def _memory_dir_of(path: Path) -> Path | None:
-        sp = str(path)
-        for md in memory_dirs:
-            if sp == str(md) or sp.startswith(str(md) + os.sep):
-                return md
-        return None
+    # Always include graphify-out/memory/ - query results filed back into the graph
+    memory_dir = root / GRAPHIFY_OUT / "memory"
+    scan_paths = [root]
+    if memory_dir.exists():
+        scan_paths.append(memory_dir)
 
     seen: set[Path] = set()
     all_files: list[Path] = []
@@ -2418,7 +2393,7 @@ def detect(root: Path, *, follow_symlinks: bool | None = None, google_workspace:
         )
 
     for scan_root in scan_paths:
-        in_memory_tree = _memory_dir_of(scan_root) is not None
+        in_memory_tree = memory_dir.exists() and str(scan_root).startswith(str(memory_dir))
         for dirpath, dirnames, filenames in os.walk(
             scan_root, followlinks=follow_symlinks, onerror=_on_walk_error
         ):
@@ -2515,8 +2490,7 @@ def detect(root: Path, *, follow_symlinks: bool | None = None, google_workspace:
 
     for p in all_files:
         # For memory dir files, skip hidden/noise filtering
-        _mem_root = _memory_dir_of(p)
-        in_memory = _mem_root is not None
+        in_memory = memory_dir.exists() and str(p).startswith(str(memory_dir))
         if not in_memory:
             # Skip files inside our own converted/ dir (avoid re-processing sidecars)
             if str(p).startswith(str(converted_dir)):
@@ -2529,12 +2503,9 @@ def detect(root: Path, *, follow_symlinks: bool | None = None, google_workspace:
         # directories under the already-resolved root; a non-symlink file
         # cannot resolve outside root. On Windows, always check _resolves_under_root
         # because directory junctions are not reported as symlinks on Python 3.11.
-        # A memory file outside root (cwd memory with a ./raw scan root) must
-        # still resolve inside its own memory dir.
-        _allowed_root = _mem_root if (in_memory and not _resolves_under_root(_mem_root, root)) else root
         if (
             os.name != "posix" or follow_symlinks or in_memory or p.is_symlink()
-        ) and not _resolves_under_root(p, _allowed_root):
+        ) and not _resolves_under_root(p, root):
             skipped_sensitive.append(str(p) + " [symlink target outside scan root]")
             continue
         if not _is_regular_file(p):

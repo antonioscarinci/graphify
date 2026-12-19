@@ -4804,31 +4804,17 @@ def test_docx_to_markdown_none_style_name(tmp_path, monkeypatch):
     result = detect_mod.docx_to_markdown(path)
     assert "visible text" in result
 
-def test_detect_scans_cwd_memory_when_root_is_subfolder(tmp_path, monkeypatch):
-    """save-result writes to <cwd>/graphify-out/memory; with the scan root at
-    ./raw that folder used to be invisible to detect."""
-    raw = tmp_path / "raw"
-    raw.mkdir()
-    (raw / "paper.md").write_text("# Paper\n\nSome text here.", encoding="utf-8")
-    mem = tmp_path / "graphify-out" / "memory"
-    mem.mkdir(parents=True)
-    (mem / "query_1.md").write_text("# Q\n\nAnswer text.", encoding="utf-8")
+
+def test_detect_does_not_read_cwd_memory_when_root_is_subfolder(tmp_path, monkeypatch):
+    """Saved query notes can be wrong, so they are not pulled in automatically:
+    with the scan root at ./raw, <cwd>/graphify-out/memory stays out of the corpus."""
+    (tmp_path / "raw").mkdir()
+    (tmp_path / "raw" / "paper.md").write_text("# Paper\n\nreal source text\n", encoding="utf-8")
+    memory = tmp_path / "graphify-out" / "memory"
+    memory.mkdir(parents=True)
+    (memory / "query_note.md").write_text("# Q\n\nan answer that may be wrong\n", encoding="utf-8")
     monkeypatch.chdir(tmp_path)
-    result = detect(raw)
+    result = detect(tmp_path / "raw")
     found = [Path(f).name for files in result["files"].values() for f in files]
-    assert "query_1.md" in found
     assert "paper.md" in found
-
-
-def test_detect_ignores_cwd_memory_for_unrelated_root(tmp_path, monkeypatch):
-    project = tmp_path / "project"
-    other = tmp_path / "other"
-    other.mkdir()
-    (other / "doc.md").write_text("# Doc\n\ntext", encoding="utf-8")
-    mem = project / "graphify-out" / "memory"
-    mem.mkdir(parents=True)
-    (mem / "query_1.md").write_text("# Q\n\nAnswer", encoding="utf-8")
-    monkeypatch.chdir(project)
-    result = detect(other)
-    found = [Path(f).name for files in result["files"].values() for f in files]
-    assert "query_1.md" not in found
+    assert "query_note.md" not in found
